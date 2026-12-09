@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>pose render</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; }
+  #png { display: none; }
+</style>
+</head>
+<body>
+<canvas id="out"></canvas>
+<pre id="png"></pre>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/local-judge/node_modules/three/build/three.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const params = new URLSearchParams(location.search);
+const which = params.get('which');
+const thetas = (params.get('thetas') || '0').split(',').map(Number);
+const phis = (params.get('phis') || '0').split(',').map(Number);
+const imgSize = Math.max(16, Number(params.get('img_size') || 128));
+const camRadius = Number(params.get('cam_radius') || 2);
+const camFov = Number(params.get('cam_fov_deg') || 49.1);
+const gap = Math.max(0, Number(params.get('gap') || 0));
+const bg = '#' + (params.get('bg_color') || 'ff00ff');
+const n = thetas.length;
+// Match render-service /render/grid: sqrt layout (4 views → 2×2).
+const cols = Math.ceil(Math.sqrt(n));
+const rows = Math.ceil(n / cols);
+const out = document.getElementById('out');
+const png = document.getElementById('png');
+out.width = cols * imgSize + Math.max(0, cols - 1) * gap;
+out.height = rows * imgSize + Math.max(0, rows - 1) * gap;
+const ctx = out.getContext('2d');
+document.body.dataset.status = 'loading';
+
+function spherical(thetaDeg, phiDeg, radius) {
+  const theta = thetaDeg * Math.PI / 180;
+  const phi = phiDeg * Math.PI / 180;
+  return new THREE.Vector3(
+    radius * Math.cos(phi) * Math.sin(theta),
+    -radius * Math.sin(phi),
+    radius * Math.cos(phi) * Math.cos(theta),
+  );
+}
+
+try {
+  const mod = await import('/' + which);
+  if (typeof mod.default !== 'function') {
+    throw new Error('module default export is not a function');
+  }
+  const asset = mod.default(THREE);
+  const renderer = new THREE.WebGLRenderer({
+    antialias: false,
+    preserveDrawingBuffer: true,
+    alpha: false,
+  });
+  renderer.setSize(imgSize, imgSize);
+  renderer.setPixelRatio(1);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(bg);
+  const light = new THREE.DirectionalLight(0xffffff, 1.15);
+  scene.add(light);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+  scene.add(asset);
+  const camera = new THREE.PerspectiveCamera(camFov, 1, 0.01, 100);
+  camera.up.set(0, 1, 0);
+
+  // Capture each WebGL frame via toDataURL — drawImage(webglCanvas) is blank on SwiftShader.
+  const urls = [];
+  for (let i = 0; i < n; i++) {
+    const phi = phis[Math.min(i, phis.length - 1)];
+    const pos = spherical(thetas[i], phi, camRadius);
+    camera.position.copy(pos);
+    camera.lookAt(0, 0, 0);
+    light.position.copy(pos).add(new THREE.Vector3(0.4, 0.8, 0.2));
+    renderer.render(scene, camera);
+    urls.push(renderer.domElement.toDataURL('image/png'));
+  }
+  const images = await Promise.all(urls.map((src) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  })));
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, out.width, out.height);
+  for (let i = 0; i < images.length; i++) {
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    ctx.drawImage(images[i], col * (imgSize + gap), row * (imgSize + gap));
+  }
+  png.textContent = out.toDataURL('image/png');
+  document.body.dataset.status = 'done';
+  document.title = 'pose-render-done';
+} catch (err) {
+  document.body.dataset.status = 'err';
+  document.body.dataset.error = String(err && err.stack ? err.stack : err);
+  document.title = 'pose-render-err';
+  png.textContent = '';
+}
+</script>
+</body>
+</html>
